@@ -124,6 +124,7 @@
 <script setup>
 import { ref, reactive, defineProps, defineEmits } from 'vue'
 import { useAuth } from '../../composables/useAuth' // 导入 useAuth
+import { hashRegisterPassword } from '../../stores/user' // 导入注册密码 hash 方法
 import { ElMessage } from 'element-plus' // 导入 Element Plus 消息组件
 
 const props = defineProps({
@@ -386,13 +387,18 @@ async function handleRegister() {
 
   registerLoading.value = true
   try {
+    // 注册密码不明文提交：hash(email + 用户输入密码)，静态盐由 WASM 内部隐含使用
+    // 邮箱统一去首尾空格，保证入库 email 与哈希计算的 email 一致
+    const registerEmail = email.trim()
+    const passwordHash = await hashRegisterPassword(registerEmail, password)
+
     // 发送注册请求
     const response = await fetch('https://muqingxi.com:2345/proxy/register', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
-      body: `email=${encodeURIComponent(email)}&password=${encodeURIComponent(password)}&code=${encodeURIComponent(code)}&grade=${encodeURIComponent(grade)}`
+      body: `email=${encodeURIComponent(registerEmail)}&password=${encodeURIComponent(passwordHash)}&code=${encodeURIComponent(code)}&grade=${encodeURIComponent(grade)}`
     })
 
     const data = await response.json()

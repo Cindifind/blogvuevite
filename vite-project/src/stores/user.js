@@ -30,6 +30,16 @@ async function initWasm() {
     }
 }
 
+// 注册密码 hash：hash(email + 用户输入密码)，静态盐由 WASM 默认盐方法内部隐含使用
+export async function hashRegisterPassword(email, password) {
+    const initialized = await initWasm()
+    if (!initialized) {
+        throw new Error('WASM 初始化失败')
+    }
+    // 统一去除邮箱首尾空格，与登录侧保持一致
+    return argon2HashEmail(String(email).trim() + password)
+}
+
 // 从 localStorage 获取 accessToken（辅助函数）
 function getSavedToken() {
     return localStorage.getItem('accessToken')
@@ -111,11 +121,19 @@ export const useUserStore = defineStore('user', () => {
                 throw new Error('WASM 初始化失败')
             }
             
-            // 第一步：用 email 计算 hash，然后调用 /getsalt 获取真正的盐值
-            const emailHash = argon2HashEmail(email)
+            // 统一去除邮箱首尾空格，避免注册与登录输入差异导致哈希不一致
+            const normalizedEmail = String(email).trim()
+
+            // 第一步：用 email 计算 hash（WASM 默认盐方法，内部已含静态盐）
+            const emailHash = argon2HashEmail(normalizedEmail)
             console.log('Email hash:', emailHash)
+
+            // 第二步：内层 hash H =（email + 用户输入的密码 + WASM 内部静态盐）的 hash
+            // 与注册时存入数据库的 H 保持一致；不依赖一次性盐，先算好以留足 5 秒窗口
+            const passwordInnerHash = argon2HashEmail(normalizedEmail + password)
+            console.log('密码内层 hash:', passwordInnerHash)
             
-            const getsaltResponse = await fetch(`https://muqingxi.com:2345/proxy/getsalt?email=${encodeURIComponent(email)}&hash=${encodeURIComponent(emailHash)}`)
+            const getsaltResponse = await fetch(`https://muqingxi.com:2345/proxy/getsalt?email=${encodeURIComponent(normalizedEmail)}&hash=${encodeURIComponent(emailHash)}`)
             const getsaltData = await getsaltResponse.json()
             
             if (!getsaltResponse.ok || getsaltData.code !== 200) {
@@ -125,15 +143,17 @@ export const useUserStore = defineStore('user', () => {
             const salt = getsaltData.data
             console.log('获取到的盐值:', salt)
             
-            // 第二步：用 email + password 和返回的盐值计算密码 hash
-            const passwordWithEmail = email + password
-            const passwordHash = argon2HashWithSalt(passwordWithEmail, salt)
-            console.log('密码 hash:', passwordHash)
+            // 第三步：最终 hash =（emailHash + 密码内层 hash + 动态盐 + 静态盐）的 hash
+            // 与服务端 UserInfoServer.login 的校验保持一致：
+            // Argon2Util.argon2Hash(emailHash + userInfo.getPassword() + cachedSalt, SALT)
+            const passwordHash = argon2HashEmail(emailHash + passwordInnerHash + salt)
+            console.log('最终密码 hash:', passwordHash)
             
-            // 第三步：用 email 作为用户名，调用 /login 接口
+            // 第四步：用 emailHash + password + salt 调用 /login 接口
             const params = new URLSearchParams()
             params.append('emailHash', emailHash)
             params.append('password', passwordHash)
+            params.append('salt', salt)
             // const response = await fetch('http://localhost:8080/login', {
             const response = await fetch('https://muqingxi.com:2345/proxy/login', {
                 method: 'POST',
@@ -149,7 +169,7 @@ export const useUserStore = defineStore('user', () => {
                 // 登录成功，分别保存accessToken和用户信息
                 const userToken = data.data.accessToken
                 const userInformation = {
-                    email: data.data.email || email,
+                    email: data.data.email || normalizedEmail,
                     name: data.data.name,
                     imgUrl: data.data.imgUrl,
                     grade: data.data.grade,
